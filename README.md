@@ -9,25 +9,26 @@
 > - 请勿将本项目用于商业传播；试听或下载的内容请于 24 小时内删除。因使用本项目产生的任何纠纷或法律责任，由使用者自行承担。
 > - 如权利人认为本项目内容不妥，请通过 Issue 联系，我们会及时处理。
 
-- 纯 Python 标准库后端 + 单页前端，没有 npm、没有数据库、没有登录
+- 后端仅用 Python 标准库，无需 npm 和数据库，默认免登录，可开启登录保护
 - 双击 `启动.bat` 就能用，数据全部存在本机 `data/`
-- 当前版本 **v2.5**（2026-12-14）：缓存 / 多源兜底 / 传输压缩 / 切歌竞态 / 自动换源 / 可选登录保护
+- 当前版本 **v2.6**（2026-12-15）支持新版桌面和手机界面、搜索选歌预览和精选歌曲管理。
 
 ![FreeMusic 桌面端正在播放《海浪》，左侧为精选歌单，中间为发现页，右侧为当前歌曲和接下来的曲目](docs/immersive/playing.jpg)
 
 [同步歌词](docs/immersive/lyrics.jpg) · [推荐管理](#推荐管理) · [手机预览](#手机预览) · [全部界面](#界面)
 
-> 截图来自当前 `main` 分支。要体验图中的新版界面，请使用仓库源码启动。`dist/` 中的 v2.5 压缩包仍为改版前的界面。
+> 源码包和 Windows 免安装包均已更新到图中的新版界面。
 
 ---
 
 ## 下载即用
 
-仓库地址：<https://github.com/zhongzhilan857-commits/FreeMusic>（发行包同时放在 [Releases](https://github.com/zhongzhilan857-commits/FreeMusic/releases/latest)）
+从 [原仓库 main 分支](https://github.com/zhongzhilan857-commits/FreeMusic) 下载，完整解压后双击 `启动.bat`。
 
-- **Windows 免安装版（什么都不用装）**：[`dist/FreeMusic-2.5-win64.zip`](dist/FreeMusic-2.5-win64.zip)（约 8.2 MB）——解压后双击 `启动.bat`；要和同一 WiFi 下的手机 / 其他电脑分享，双击 `局域网共享.bat`。
-- **源码包（需要 Python 3.10+）**：[`dist/FreeMusic-2.5-20261215.zip`](dist/FreeMusic-2.5-20261215.zip)（约 80 KB）——解压后双击 `启动.bat`。
-- 仓库里的 `server.py` + `static/` 本身就是最新版，克隆下来直接 `python server.py` 即可；`data/`（收藏、歌单、历史、日志）不在仓库里，每个人用自己的数据。
+- [Windows x64 免安装包，无需 Python](https://github.com/zhongzhilan857-commits/FreeMusic/raw/refs/heads/main/dist/FreeMusic-2.6-win64.zip)
+- [源码包，需要 Python 3.10 或更高版本](https://github.com/zhongzhilan857-commits/FreeMusic/raw/refs/heads/main/dist/FreeMusic-2.6-source.zip)
+
+升级时先停止旧版并备份 `data/`，将它复制到新版目录。压缩包不含个人数据和日志。也可以直接运行仓库源码。
 
 ```bash
 git clone https://github.com/zhongzhilan857-commits/FreeMusic.git
@@ -43,7 +44,20 @@ python server.py
 2. 浏览器自动打开 `http://127.0.0.1:8931/`（端口被占用会自动顺延，实际端口写在 `data/port.txt`）
 3. 关掉服务用 `停止服务.bat`；`启动.bat` 发现服务已在跑会直接开页面，不会重复启动
 
-要求：Windows + Python 3.9 以上（装的时候勾了 `Add python.exe to PATH` 即可）。
+源码版需要将 Python 3.10 或更高版本加入 PATH。免安装版可直接运行。
+
+### Windows 脚本
+
+| 文件 | 用途 |
+| --- | --- |
+| `启动.bat` | 后台运行并打开浏览器，重复启动会打开已有页面 |
+| `停止服务.bat` | 仅停止当前数据目录对应的服务 |
+| `局域网共享.bat` | 先停止本机服务，再双击共享，手机连接同一 WiFi 后打开窗口中的地址 |
+| `打包发布.bat` | 仅源码版提供，选 1 打源码包、2 打免安装包、3 两种都打，选 0 退出 |
+
+仅在可信网络开启共享。默认情况下，同一网络中的其他人也能修改音乐库和推荐设置。共享结束后运行 `停止服务.bat`，再用 `启动.bat` 回到本机模式。
+
+在源码目录运行 `打包发布.bat all` 可直接生成两种 ZIP，参数也可用 `source` 或 `win64`。打免安装包需要 Windows x64 和 64 位 Python，首次会联网安装 PyInstaller 到 `build/pack-env/`。文件保存在 `dist/`，同版本同类型会覆盖，脚本不会自动上传。
 
 ---
 
@@ -87,7 +101,7 @@ python server.py
 
 ---
 
-## v2.5 新增（本次）
+## v2.5 新增
 
 1. **搜索 / 推荐 / 电台提速，且不再返回空**：所有多源调用统一走 `_cached`（single-flight + stale-while-revalidate：过期先返回旧数据、后台异步刷新；空结果最多只缓存 20 秒）；`recommend / daily / radio` 按收藏签名 + 日期缓存，收藏一变自动换一批；QQ 搜索接口抽风时熔断 10 分钟（到期只放一个线程去试探），期间直接跳过，由咪咕 / 酷我兜底。
 2. **多源搜索兜底补齐**：QQ / 咪咕 / 酷我 三路并行、等待设总上限（QQ 2.4s，其余 4.2s）；给咪咕 / 酷我结果补稳定 `mid`（`migu:<cid>`、`kuwo:<rid>`），修复「空 mid 导致整列表显示正在播放」；按「歌名 + 主唱」去重。实测：`晴天` 冷启动 3.22s → 2.41s，空 mid 30 → 0；学习电台 31.6s / 0 首 → 1.36s / 20 首。
@@ -99,7 +113,7 @@ python server.py
 
 ## v2.4 新增
 
-- **可以给别人用了**：`局域网共享.bat`（同一 WiFi 打开网址即用，`--host=0.0.0.0`）、`打包给别人.bat`（生成不含数据的 zip）、`打包成exe.bat`（PyInstaller 打成 exe，对方不用装 Python）
+- 支持局域网共享（`--host=0.0.0.0`）、源码打包和 Windows 免安装版打包。
 - 代码支持 `--host=` 与 `FREEMUSIC_HOST`，启动时打印局域网地址；`HERE` 兼容 PyInstaller 打包后的路径
 
 ## v2.3 新增
@@ -250,17 +264,20 @@ python server.py
 
 ```
 FreeMusic/
-├─ server.py            后端（纯标准库）
-├─ static/              index.html / app.js / style.css / favicon.svg
+├─ server.py            源码版后端（免安装版为 FreeMusic.exe）
+├─ static/              页面、样式、脚本和图片
 ├─ data/                你的数据（升级只替换程序，不要动这个目录）
 │  ├─ favorites.json    收藏
 │  ├─ favorites.json.bak 上一次成功写入的镜像
 │  ├─ backup/           按天快照，保留最近 7 份
 │  ├─ library.json      歌单 + 最近播放
 │  ├─ pubtime.json      发行日期缓存
+│  ├─ recommendations.json    精选设置
+│  ├─ recommendation-pool.json  推荐候选池
 │  └─ port.txt          当前端口
 ├─ docs/                截图与文档
-├─ 启动.bat / 停止服务.bat
+├─ 启动.bat / 停止服务.bat / 局域网共享.bat
+├─ 打包发布.bat / tools/pack.py（源码版）
 └─ README.md
 ```
 
@@ -294,6 +311,7 @@ FreeMusic/
 
 ## 变更记录
 
+- **v2.6**（2026-12-15）更新桌面和手机界面，搜索选中歌曲后由用户确认播放，支持管理精选歌曲。合并打包入口，启动和停止服务时校验数据目录。
 - **v2.5**（2026-12-14）缓存层 single-flight + stale-while-revalidate 并覆盖搜索/推荐/每日/电台/榜单；QQ 搜索 10 分钟熔断；多源搜索补稳定 mid、空结果不再久缓存；修复解析期间再次点歌被忽略及旧结果覆盖新歌的竞态；音频加载失败自动换源重试（≤5 次）；文本响应 gzip + 静态资源 ETag/304/immutable；可选 Basic Auth（`--auth` / `FREEMUSIC_AUTH`）、POST 体积上限、数值参数边界校验、日志 1MB 轮转；新增 `Q` 队列快捷键与自动化测试脚本。
 - **v2.3**（2026-12-12）歌手榜单改用 musicu 接口并按官方区号取地区（港台不再混入韩团），每区 240 位可翻页；歌单广场新增「少儿歌曲」；点搜索联想会同步刷新搜索列表。
 - **v2.2**（2026-12-12）搜索改用咪咕/酷我/smartbox 多源兜底并重写排序；新增「热门歌手」分类与歌手主页；点歌按源内 id 精确取值；修空 mid 冲突、联想残留、搜索页滚动位置。

@@ -20,6 +20,7 @@ import glob
 import gzip
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import queue
@@ -27,6 +28,7 @@ import random
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -48,6 +50,8 @@ HERE = _base_dir()
 STATIC = os.path.join(HERE, "static")
 DATA = os.environ.get("FREEMUSIC_DATA") or os.path.join(HERE, "data")
 APP_TAG = "freemusic"
+APP_VERSION = "2.6"
+INSTANCE = hashlib.sha256(os.fsencode(os.path.normcase(os.path.realpath(DATA)))).hexdigest()[:24]
 AUTH_CREDS = None          # (user, pass)；None 表示不启用登录保护
 MAX_BODY = 1024 * 1024     # POST 请求体上限 1MB
 
@@ -2309,7 +2313,7 @@ def listen_stats(limit=50):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "FreeMusic/2.5"
+    server_version = "FreeMusic/" + APP_VERSION
     protocol_version = "HTTP/1.1"
     COMPRESSIBLE = ("application/json", "text/html", "text/css", "application/javascript",
                     "text/javascript", "image/svg+xml", "text/plain")
@@ -2414,7 +2418,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(204, b"", "image/x-icon")
 
             if path == "/api/health":
-                return self._json({"ok": True, "app": APP_TAG, "ver": "2.5",
+                return self._json({"ok": True, "app": APP_TAG, "ver": APP_VERSION,
+                                   "instance": INSTANCE, "pid": os.getpid(),
+                                   "lan": self.server.server_address[0] in ("0.0.0.0", "::"),
                                    "auth": bool(AUTH_CREDS),
                                    "port": getattr(self.server, "port", PORT)})
 
@@ -2792,6 +2798,17 @@ class Server(ThreadingHTTPServer):
     # Windows 上 SO_REUSEADDR 允许两个进程抢同一端口，关掉，让重复启动直接失败
     allow_reuse_address = (os.name != "nt")
 
+    stop_file = None
+
+    def service_actions(self):
+        if self.stop_file and os.path.isfile(self.stop_file):
+            try:
+                with open(self.stop_file, encoding="ascii") as f:
+                    if f.read(32).strip() == str(os.getpid()):
+                        threading.Thread(target=self.shutdown, daemon=True).start()
+            except OSError:
+                pass
+
     def handle_error(self, request, client_address):
         """客户端断开 / 超时属正常现象，不刷 traceback，只记其他异常。"""
         et = sys.exc_info()[0]
@@ -2805,48 +2822,102 @@ class Server(ThreadingHTTPServer):
             pass
 
 
-def pick_port(start):
-    for p in range(start, start + 30):
-        with socket.socket() as s:
-            if os.name != "nt":
-                # Windows 设了 SO_REUSEADDR 后 bind 到已占用端口也会成功，探测就失真了
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                s.bind(("127.0.0.1", p))
-                return p
-            except OSError:
-                continue
-    return start
-
-
-def _is_ours(port):
+def _read_port():
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.6):
-            pass
-    except OSError:
-        return False
+        with open(os.path.join(DATA, "port.txt"), encoding="ascii") as f:
+            port = int(f.read(12))
+            return port if 0 < port < 65536 else 0
+    except (OSError, ValueError):
+        return 0
+
+
+def _running(port):
+    """只复用相同数据目录的实例，避免打开另一份安装包或其他程序。"""
+    if not port:
+        return None
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
     try:
-        d = http_get("http://127.0.0.1:%d/api/health" % port, {}, timeout=2).json()
-        return bool(d.get("ok")) and d.get("app") == APP_TAG
-    except Exception:
-        return False
-
-
-def _scan_ours(start, span=10):
-    """从 start 开始找已在运行的自己，避免重复起服务。"""
-    for p in range(start, start + span):
-        if _is_ours(p):
-            return p
-    return 0
+        conn.request("GET", "/api/health")
+        response = conn.getresponse()
+        if response.status == 200:
+            info = json.loads(response.read(4096))
+            if (isinstance(info, dict) and info.get("app") == APP_TAG
+                    and info.get("instance") == INSTANCE and info.get("port") == port):
+                return info
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    finally:
+        conn.close()
+    return None
 
 
 def _write_port(port):
-    """把实际端口写给启动脚本读。"""
-    try:
-        with open(os.path.join(DATA, "port.txt"), "w", encoding="utf-8") as f:
-            f.write(str(port))
-    except Exception:
-        pass
+    path = os.path.join(DATA, "port.txt")
+    with open(path + ".tmp", "w", encoding="ascii") as f:
+        f.write(str(port))
+    os.replace(path + ".tmp", path)
+
+
+def _stop_local():
+    port = _read_port()
+    info = _running(port)
+    if not info:
+        _out("当前目录没有可确认的 FreeMusic 服务，未停止任何进程。")
+        return 0
+    # 通过本地文件通知当前实例退出，不根据端口强制结束进程。
+    signal = os.path.join(DATA, "stop-%d" % port)
+    with open(signal, "w", encoding="ascii") as f:
+        f.write(str(info["pid"]))
+    for _ in range(60):
+        time.sleep(0.1)
+        if not os.path.exists(signal) and _read_port() != port:
+            _out("FreeMusic 已停止，端口 %d" % port)
+            return 0
+    _out("未收到停止确认，请查看 server.log。")
+    return 1
+
+
+def _show_running(info, lan, no_browser):
+    if lan and not info.get("lan"):
+        _out("当前仅本机可用。请先运行「停止服务.bat」，再运行「局域网共享.bat」。")
+        return 1
+    port = info["port"]
+    url = "http://127.0.0.1:%d/" % port
+    _out("FreeMusic v%s  %s" % (info["ver"], url))
+    if info.get("lan"):
+        _out("局域网共享已开启，同一网络的设备可以访问并修改音乐库和推荐设置。")
+        for ip in _lan_ips():
+            _out("  局域网地址  http://%s:%d/" % (ip, port))
+    if not no_browser:
+        import webbrowser
+        webbrowser.open(url)
+    return 0
+
+
+def _launch(args, lan, no_browser):
+    info = _running(_read_port())
+    if not info:
+        cmd = [sys.executable]
+        if not getattr(sys, "frozen", False):
+            cmd.append(os.path.abspath(__file__))
+        cmd += [a for a in args if a != "--launch"]
+        cmd.append("--no-browser")
+        # 单文件 EXE 的后台子进程需要自己的解压目录。
+        child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"),
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        for _ in range(150):
+            time.sleep(0.15)
+            info = _running(_read_port())
+            if info or child.poll() is not None:
+                break
+    if not info:
+        _out("服务未就绪，请检查目录写入权限、端口及 server.log。")
+        return 1
+    result = _show_running(info, lan, no_browser)
+    if not result:
+        _out("关闭窗口后服务继续运行，退出请使用「停止服务.bat」。")
+    return result
 
 
 def _out(msg):
@@ -2865,13 +2936,7 @@ def _try_bind(port, host="127.0.0.1"):
         return None
 
 
-def _is_ours_fast(port):
-    """端口已被占用时，判断占用者是不是自己（单次 health 探测，不预连）。"""
-    try:
-        d = http_get("http://127.0.0.1:%d/api/health" % port, {}, timeout=1.5).json()
-        return bool(d.get("ok")) and d.get("app") == APP_TAG
-    except Exception:
-        return False
+
 
 
 def _lan_ips():
@@ -2897,7 +2962,14 @@ def _lan_ips():
 
 def main():
     global AUTH_CREDS
+    if os.name == "nt" and getattr(sys.stdout, "reconfigure", None):
+        sys.stdout.reconfigure(encoding="utf-8")
     args = sys.argv[1:]
+    if "--version" in args:
+        _out("FreeMusic " + APP_VERSION)
+        return 0
+    if "--stop" in args:
+        return _stop_local()
     port_arg = 0
     host = DEFAULT_HOST
     auth_arg = ""
@@ -2923,33 +2995,27 @@ def main():
     lan = host in ("0.0.0.0", "::", "*")
     bind_host = "0.0.0.0" if lan else host
 
-    # 直接抢端口：能绑上就是我们的，绑不上再问一句“是不是自己已经在跑”。
-    # 不再逐个端口做 create_connection 预检 —— 本机对关闭端口的连接要等满超时，会白白卡 6 秒。
-    srv = None
-    port = 0
-    if port_arg:
-        port = pick_port(start)
-        srv = Server((bind_host, port), Handler)
+    if "--launch" in args:
+        return _launch(args, lan, no_browser)
+    if not 1 <= start <= 65535:
+        raise ValueError("端口必须在 1 到 65535 之间")
+    if not port_arg:
+        info = _running(_read_port())
+        if info:
+            return _show_running(info, lan, no_browser)
+    for port in range(start, min(start + 30, 65536)):
+        srv = _try_bind(port, bind_host)
+        if srv is not None:
+            break
+        info = _running(port)
+        if info:
+            _write_port(port)
+            return _show_running(info, lan, no_browser)
     else:
-        for p in range(start, start + 10):
-            srv = _try_bind(p, bind_host)
-            if srv is not None:
-                port = p
-                break
-            if _is_ours_fast(p):
-                url = "http://127.0.0.1:%d/" % p
-                _write_port(p)
-                _out("FreeMusic 已在运行: " + url)
-                if lan:
-                    for ip in _lan_ips():
-                        _out("局域网: http://%s:%d/" % (ip, p))
-                if not no_browser:
-                    import webbrowser
-                    webbrowser.open(url)
-                return
-        if srv is None:
-            port = pick_port(start)
-            srv = Server((bind_host, port), Handler)
+        raise OSError("没有可用端口，请指定其他 --port")
+    srv.stop_file = os.path.join(DATA, "stop-%d" % port)
+    if os.path.exists(srv.stop_file):
+        os.remove(srv.stop_file)
     srv.port = port
     _write_port(port)
     url = "http://127.0.0.1:%d/" % port
@@ -2984,7 +3050,7 @@ def main():
         _out("  提示: 想让别人访问，加 --host=0.0.0.0 启动，或用 局域网共享.bat")
     if AUTH_CREDS:
         _out("  已启用登录保护（Basic Auth），用户名: %s" % AUTH_CREDS[0])
-    _out("  关闭本窗口即停止服务")
+    _out("  退出请运行 停止服务.bat")
     _out("=" * 56)
     if not no_browser:
         try:
@@ -2996,7 +3062,13 @@ def main():
         srv.serve_forever()
     except KeyboardInterrupt:
         _out("\n已退出")
+    finally:
+        srv.server_close()
+        if _read_port() == port:
+            os.remove(os.path.join(DATA, "port.txt"))
+        if os.path.isfile(srv.stop_file):
+            os.remove(srv.stop_file)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

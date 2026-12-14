@@ -1,127 +1,84 @@
-# -*- coding: utf-8 -*-
-r"""把 FreeMusic 打成可以发给别人的 zip / 文件夹。
-
-用法： python tools/pack.py [--out 目录]
-产物： dist/FreeMusic-<版本>-<日期>.zip
-"""
+"""生成 FreeMusic 源码包或 Windows 免安装包。"""
 import argparse
 import os
+from pathlib import Path
+import platform
 import re
-import shutil
+import subprocess
 import sys
-import time
+import tempfile
 import zipfile
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# 要带上的东西（其它一律不带：data 收藏、日志、备份都不该发给别人）
-WANT_FILES = [
-    "server.py",
-    "README.md",
-    "启动.bat",
-    "停止服务.bat",
-    "局域网共享.bat",
-    "打包给别人.bat",
-]
-WANT_DIRS = ["static"]
-SKIP_NAME = (".bak", ".log", ".pyc", ".corrupt", ".tmp")
-SKIP_DIR = {"data", "docs", "dist", "tools", "build", "__pycache__", ".git"}
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = re.search(r'^APP_VERSION = "([^"]+)"', (ROOT / "server.py").read_text("utf-8"), re.M)[1]
+REPO = "https://github.com/zhongzhilan857-commits/FreeMusic/raw/refs/heads/main/"
+RUNTIME = ["启动.bat", "停止服务.bat", "局域网共享.bat"]
+STATIC = ["index.html", "app.js", "style.css", "immersive.css", "waves.jpg", "favicon.svg"]
 
 
-def skip_file(fn):
-    low = fn.lower()
-    return any(k in low for k in SKIP_NAME)
+def build_exe():
+    if sys.platform != "win32" or platform.machine().lower() not in ("amd64", "x86_64") or sys.maxsize <= 2**32:
+        sys.exit("请在 Windows x64 上使用 64 位 Python 打包。")
+    build = ROOT / "build"
+    env = build / "pack-env"
+    python = env / "Scripts/python.exe"
+    if not python.exists():
+        subprocess.run([sys.executable, "-m", "venv", env], check=True)
+    subprocess.run([python, "-m", "pip", "install", "--disable-pip-version-check",
+                    "pyinstaller==6.22.3"], check=True)
+    subprocess.run([python, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile",
+                    "--log-level", "WARN", "--name", "FreeMusic", "--distpath", build / "dist",
+                    "--workpath", build / "work", "--specpath", build / "spec",
+                    ROOT / "server.py"], check=True, cwd=build)
+    exe = build / "dist/FreeMusic.exe"
+    if subprocess.check_output([exe, "--version"], text=True).strip() != f"FreeMusic {VERSION}":
+        sys.exit("免安装版版本校验失败")
+    return exe
 
 
-def version():
+def package(out, kind):
+    name = f"FreeMusic-{VERSION}-{kind}"
+    files = {path: ROOT / path for path in RUNTIME + ["static/" + s for s in STATIC]}
+    if kind == "source":
+        for path in ("server.py", "打包发布.bat", "tools/pack.py"):
+            files[path] = ROOT / path
+        requirement = "需要 Python 3.10 或更高版本，并将 python 加入 PATH。"
+    else:
+        files["FreeMusic.exe"] = build_exe()
+        requirement = "适用于 Windows x64，无需安装 Python。"
+    guide = f"""FreeMusic v{VERSION}
+{requirement}
+请完整解压后双击「启动.bat」。用「停止服务.bat」关闭服务。
+切换到共享前先停止服务，仅在可信网络使用「局域网共享.bat」。
+升级前停止旧版，备份并复制 data 文件夹到新版目录。
+仅供个人学习交流，请尊重音乐版权。
+"""
+    readme = (ROOT / "README.md").read_text("utf-8")
+    for prefix in ('src="', ']('):
+        readme = readme.replace(prefix + "docs/", prefix + REPO + "docs/")
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / (name + ".zip")
+    with tempfile.NamedTemporaryFile(dir=out, delete=False) as tmp:
+        path = Path(tmp.name)
     try:
-        with open(os.path.join(ROOT, "server.py"), encoding="utf-8") as f:
-            m = re.search(r'server_version\s*=\s*"FreeMusic/([\d.]+)"', f.read())
-            if m:
-                return m.group(1)
-    except Exception:
-        pass
-    return "unknown"
-
-
-def copy_tree(src, dst):
-    for base, dirs, files in os.walk(src):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIR and d != "__pycache__"]
-        rel = os.path.relpath(base, src)
-        target = os.path.join(dst, rel) if rel != "." else dst
-        os.makedirs(target, exist_ok=True)
-        for fn in files:
-            if skip_file(fn):
-                continue
-            shutil.copy2(os.path.join(base, fn), os.path.join(target, fn))
-
-
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=os.path.join(ROOT, "dist"))
-    ap.add_argument("--no-zip", action="store_true", help="只生成文件夹")
-    args = ap.parse_args()
-
-    ver = version()
-    stamp = time.strftime("%Y%m%d")
-    name = "FreeMusic-%s-%s" % (ver, stamp)
-    stage = os.path.join(args.out, name)
-
-    if os.path.isdir(stage):
-        shutil.rmtree(stage)
-    os.makedirs(stage, exist_ok=True)
-
-    missing = []
-    for fn in WANT_FILES:
-        src = os.path.join(ROOT, fn)
-        if os.path.isfile(src):
-            shutil.copy2(src, os.path.join(stage, fn))
-        else:
-            missing.append(fn)
-    for dn in WANT_DIRS:
-        src = os.path.join(ROOT, dn)
-        if os.path.isdir(src):
-            copy_tree(src, os.path.join(stage, dn))
-        else:
-            missing.append(dn + "/")
-
-    # 给对方的第一句话
-    with open(os.path.join(stage, "先看我.txt"), "w", encoding="utf-8-sig") as f:
-        f.write(
-            "免费音乐台 FreeMusic v%s\n"
-            "========================================\n\n"
-            "【怎么用】\n"
-            "1. 先装 Python 3.10 或更新版本：https://www.python.org/downloads/\n"
-            "   安装时一定要勾上 “Add python.exe to PATH”。\n"
-            "2. 双击 启动.bat，浏览器会自动打开（默认 http://127.0.0.1:8931/）。\n"
-            "3. 想给同一 WiFi 下的手机听：双击 局域网共享.bat，用手机打开它显示的地址。\n\n"
-            "【不想装 Python？】\n"
-            "让发给你的人用「打包成exe.bat」生成 exe 版本，双击就能开。\n\n"
-            "【注意】\n"
-            "· 首次启动 Windows 防火墙会弹窗，点“允许”才能被别人访问。\n"
-            "· data 文件夹是你自己的收藏/歌单，升级时不要删；本安装包里不带 data。\n"
-            "· 音源来自公开接口，个别歌曲可能匹配到翻唱或只有片段。\n"
-            "· 本项目仅供学习交流，不得用于商业用途；音乐版权归原权利人所有，请于 24 小时内删除试听/下载内容。\n" % ver
-        )
-
-    print("版本 %s  缺少: %s" % (ver, ", ".join(missing) if missing else "无"))
-
-    if args.no_zip:
-        print("目录:", stage)
-        return 0
-
-    zip_path = os.path.join(args.out, name + ".zip")
-    if os.path.exists(zip_path):
-        os.remove(zip_path)
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-        for base, _dirs, files in os.walk(stage):
-            for fn in files:
-                full = os.path.join(base, fn)
-                z.write(full, os.path.join(name, os.path.relpath(full, stage)))
-    size = os.path.getsize(zip_path)
-    print("打包完成: %s  (%.1f MB)" % (zip_path, size / 1024 / 1024))
-    print("内含 %d 个文件" % sum(len(fs) for _b, _d, fs in os.walk(stage)))
-    return 0
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            for rel, source in files.items():
+                archive.write(source, f"{name}/{rel}")
+            archive.writestr(f"{name}/先看我.txt", guide.encode("utf-8-sig"))
+            archive.writestr(f"{name}/README.md", readme)
+        with zipfile.ZipFile(path) as archive:
+            if archive.testzip():
+                raise ValueError("压缩包校验失败")
+        path.replace(target)
+        print(f"已生成 {target}")
+    finally:
+        path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kind", nargs="?", choices=("source", "win64", "all"), default="source")
+    parser.add_argument("--out", type=Path, default=ROOT / "dist")
+    args = parser.parse_args()
+    for kind in ("source", "win64") if args.kind == "all" else (args.kind,):
+        package(args.out, kind)
