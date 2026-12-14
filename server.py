@@ -1820,99 +1820,208 @@ def _parallel(jobs, deadline=4.5):
     return out
 
 
-def recommend(limit=8):
-    """基于收藏的推荐：收藏歌手热门（多源并行）+ 热歌榜同歌手 + 热歌榜兜底。
+class Recommendations:
+    """设置和推荐快照分别原子落盘。手动更新模式重启后仍使用上一次的候选池。"""
+    lock = threading.RLock()
+    building = threading.Lock()
 
-    结果按收藏内容签名缓存（收藏变了自动换一批）；过期先返回旧结果并后台刷新。
-    """
-    limit = max(4, min(int(limit or 8), 12))
-    favs = Store.all()
-    sig = _fav_sig(favs)
-    key = "rec|%s|%d" % (sig, limit)
-    if not favs:
-        key += "|" + time.strftime("%Y%m%d%H")
+    @staticmethod
+    def defaults():
+        return dict(mode="mixed", interval="daily", weights=[45, 30, 25],
+                    songs=[], playlists=[], blockedSongs=[], blockedArtists=[],
+                    revision=0, refresh=0)
 
-    def build():
-        fav_mids = {x.get("mid") for x in favs if x.get("mid")}
-        fav_keys = {_song_key(x) for x in favs}
-        out, seen = [], set()
+    @staticmethod
+    def read(name, default):
+        try:
+            with open(os.path.join(DATA, name), encoding="utf-8") as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return default
 
-        def push(song, reason, cap=3):
-            mid = song.get("mid")
-            if not mid or mid in seen or mid in fav_mids or _song_key(song) in fav_keys:
-                return False
-            akey = (song.get("artist") or "").split(" / ")[0]
-            if cap and sum(1 for x in out if (x.get("artist") or "").split(" / ")[0] == akey) >= cap:
-                return False
-            seen.add(mid)
-            song = dict(song)
-            song["reason"] = reason
+    @staticmethod
+    def write(name, value):
+        os.makedirs(DATA, exist_ok=True)
+        path = os.path.join(DATA, name)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(value, f, ensure_ascii=False)
+        os.replace(path + ".tmp", path)
+
+    @classmethod
+    def settings(cls):
+        with cls.lock:
+            cfg = cls.read("recommendations.json", cls.defaults())
+        if any(p["local"] for p in cfg["playlists"]):
+            lists = {p["id"]: p for p in Library.payload()["playlists"]}
+            cfg["playlists"] = [
+                dict(p, name=lists[p["id"]]["name"], cover=lists[p["id"]]["cover"]) if p["local"] else p
+                for p in cfg["playlists"] if not p["local"] or p["id"] in lists
+            ]
+        return cfg
+
+    @classmethod
+    def save(cls, data):
+        with cls.lock:
+            old = cls.settings()
+            if data.get("revision") != old["revision"]:
+                raise ValueError("设置已更新，请重新打开推荐管理")
+            cfg = cls.defaults()
+            for field, choices in (("mode", ("auto", "mixed", "manual")),
+                                   ("interval", ("daily", "hourly", "manual"))):
+                if data.get(field) not in choices:
+                    raise ValueError("请选择推荐模式和更新频率")
+                cfg[field] = data[field]
+            w = data.get("weights")
+            if not (isinstance(w, list) and len(w) == 3 and
+                    all(type(x) is int and 0 <= x <= 100 for x in w) and sum(w)):
+                raise ValueError("至少保留一个大于零的权重")
+            cfg["weights"] = w
+            for field, cap in (("songs", 12), ("playlists", 3),
+                               ("blockedSongs", 300), ("blockedArtists", 300)):
+                rows = data.get(field)
+                if not isinstance(rows, list) or len(rows) > cap:
+                    raise ValueError("列表格式有误或数量超过上限 %s" % cap)
+                seen = set()
+                for row in rows:
+                    if field == "blockedArtists":
+                        if not isinstance(row, str) or not norm(row):
+                            raise ValueError("歌手名不能为空")
+                        item = row.strip()
+                        ident = norm(item)
+                    else:
+                        if not isinstance(row, dict) or not isinstance(row.get("name"), str) or not row["name"].strip():
+                            raise ValueError("名称不能为空")
+                        if field == "playlists":
+                            item = {k: row.get(k, "") for k in ("id", "name", "cover")}
+                            item["local"] = bool(row.get("local"))
+                            ident = item["id"]
+                        else:
+                            item = norm_song(row)
+                            ident = item["mid"]
+                            for k in ("cid", "rid", "bvid", "source"):
+                                if row.get(k):
+                                    item[k] = str(row[k])
+                        if not isinstance(ident, str) or not ident or any(
+                                not isinstance(v, str) for k, v in item.items() if k not in ("dur", "vip", "local")):
+                            raise ValueError("歌曲或歌单格式有误")
+                        if item["cover"] and not item["cover"].startswith(("https://", "http://")):
+                            item["cover"] = ""
+                    if ident not in seen:
+                        cfg[field].append(item)
+                        seen.add(ident)
+            cfg["revision"] = old["revision"] + 1
+            cfg["refresh"] = old["refresh"] + int(data.get("renew") is True)
+            cls.write("recommendations.json", cfg)
+            return cfg
+
+    @staticmethod
+    def artists(song):
+        return [x.strip() for x in re.split(r"\s*/\s*|、|，|,|\s+&\s+", song.get("artist") or "") if x.strip()]
+
+    @classmethod
+    def blocked(cls, cfg):
+        mids = {s["mid"] for s in cfg["blockedSongs"]}
+        keys = {_song_key(s) for s in cfg["blockedSongs"]}
+        names = {norm(a) for a in cfg["blockedArtists"]}
+        return lambda s: (s.get("mid") in mids or _song_key(s) in keys or
+                          any(norm(a) in names for a in cls.artists(s)))
+
+    @classmethod
+    def build(cls, cfg, favs, history, period):
+        # 各来源按权重轮流取歌；当某一来源耗尽，剩余名额交给其他有效来源。
+        wf, wh, wt = cfg["weights"]
+        blocked = cls.blocked(cfg)
+        groups = [_artist_list(favs, 6) if wf else [], _artist_list(history, 4) if wh else []]
+        artists = list(dict.fromkeys(groups[0] + groups[1]))
+        def artist_tracks(a):
+            return [dict(s, seed=a) for s in search_all(a, 12).get("items", [])
+                    if norm(a) in {norm(x) for x in cls.artists(s)}]
+
+        jobs = [lambda a=a: artist_tracks(a) for a in artists]
+        if wt:
+            jobs.extend(lambda k=k: [dict(s, chart=k) for s in Chart.fetch(k, 80)["items"]]
+                        for k in ("hot", "rising"))
+        data = _parallel(jobs, 6)
+        rng = random.Random(period + str(cfg["refresh"]))
+        buckets = [[], [], []]
+        excluded = {_song_key(s) for s in favs}
+        fav_ids = {s.get("mid") for s in favs}
+        for j, names in enumerate(groups):
+            by_artist = []
+            for a in names:
+                tracks = [s for s in data if s.get("seed") == a and not blocked(s)
+                          and s.get("mid") not in fav_ids and _song_key(s) not in excluded]
+                rng.shuffle(tracks)
+                by_artist.append(tracks)
+            for i in range(2):
+                for tracks in by_artist:
+                    if i < len(tracks):
+                        s = tracks[i]
+                        reason = ("因为你收藏了 " if j == 0 else "最近听过 ") + s["seed"]
+                        buckets[j].append(dict(s, reason=reason))
+
+        for chart, reason in (("hot", "今日热歌精选"), ("rising", "近期飙升歌曲")):
+            tracks = [s for s in data if s.get("chart") == chart]
+            if tracks:
+                start = rng.randrange(min(40, len(tracks)))
+                buckets[2].extend(dict(s, reason=reason) for s in tracks[start:] + tracks[:start])
+        out, used, counts = [], [0, 0, 0], {}
+        while any(buckets):
+            j = min((i for i, b in enumerate(buckets) if b),
+                    key=lambda i: (used[i] + 1) / cfg["weights"][i])
+            song = buckets[j].pop(0)
+            mid, key = song.get("mid"), _song_key(song)
+            a = (song.get("artist") or "").split(" / ")[0]
+            if not mid or mid in fav_ids or key in excluded or blocked(song) or counts.get(a, 0) >= 3:
+                continue
+            fav_ids.add(mid)
+            excluded.add(key)
+            counts[a] = counts.get(a, 0) + 1
+            used[j] += 1
             out.append(song)
-            return True
+        return dict(items=out, seeds=groups[0][:3], personalized=bool(used[0] or used[1]))
 
-        artists = _artist_list(favs, 6)
-        if artists:
-            buckets = [None] * len(artists)
-
-            def worker(idx, a):
-                try:
-                    items = search_all(a, 12).get("items") or []
-                except Exception:
-                    items = []
-                na = norm(a)
-                hit = [s for s in items
-                       if na and na in norm((s.get("artist") or "") + " " + (s.get("name") or ""))]
-                buckets[idx] = (hit or items)[:4]
-
-            ths = []
-            for idx, a in enumerate(artists):
-                t = threading.Thread(target=worker, args=(idx, a), daemon=True)
-                t.start()
-                ths.append(t)
-            until = time.time() + 4.5
-            for t in ths:
-                t.join(max(0.0, until - time.time()))
-
-            # 每个歌手先出 2 首，轮转填充，避免推荐被一个歌手包场
-            for round_i in range(2):
-                progressed = False
-                for a, got in zip(artists, buckets):
-                    got = got or []
-                    if round_i < len(got):
-                        progressed = True
-                        push(got[round_i], "因为你收藏了 %s" % a, cap=2)
-                    if len(out) >= limit:
-                        break
-                if not progressed or len(out) >= limit:
-                    break
-
-            if len(out) < limit:
-                try:
-                    hot = Chart.fetch("hot", 60)["items"]
-                except Exception:
-                    hot = []
-                for s in hot:
-                    if any(a in (s.get("artist") or "") for a in artists):
-                        push(s, "榜单里也有 %s" % (s.get("artist") or "").split(" / ")[0], cap=2)
-                    if len(out) >= limit:
-                        break
-
-        if len(out) < limit:
+    @classmethod
+    def pool(cls, cfg, favs):
+        period = {"hourly": time.strftime("%Y%m%d%H"), "daily": time.strftime("%Y%m%d"),
+                  "manual": "manual"}[cfg["interval"]]
+        key = [period, cfg["weights"], cfg["refresh"], cfg["blockedArtists"],
+               [s["mid"] for s in cfg["blockedSongs"]]]
+        if period != "manual":
+            key.append(_fav_sig(favs))
+        with cls.building:
+            name = "recommendation-pool.json"
             try:
-                hot = Chart.fetch("hot", 40)["items"]
-            except Exception:
-                hot = []
-            day = int(time.strftime("%j")) + int(time.strftime("%H"))
-            start = day % max(1, len(hot)) if hot else 0
-            pool = hot[start:] + hot[:start]
-            for s in pool:
-                push(s, "今日热歌精选")
-                if len(out) >= limit:
-                    break
+                cached = cls.read(name, {})
+            except ValueError:
+                cached = {}
+            if cached.get("key") == key:
+                return cached
+            history = Library.payload()["history"]
+            pool = cls.build(cfg, favs, history, period)
+            if pool["items"]:
+                pool.update(key=key, updated=int(time.time()))
+                cls.write(name, pool)
+            return pool
 
-        return {"personalized": bool(favs), "items": out[:limit], "favCount": len(favs)}
 
-    return _cached(key, 600, build, stale=1800)
+def recommend(limit=8, daily=False):
+    cfg = Recommendations.settings()
+    favs = Store.all()
+    blocked = Recommendations.blocked(cfg)
+    manual = [] if cfg["mode"] == "auto" else [
+        dict(s, reason="手动精选") for s in cfg["songs"] if not blocked(s)]
+    pool = {} if cfg["mode"] == "manual" else Recommendations.pool(cfg, favs)
+    mids = {s["mid"] for s in manual}
+    keys = {_song_key(s) for s in manual}
+    auto = [s for s in pool.get("items", []) if s["mid"] not in mids and _song_key(s) not in keys and not blocked(s)]
+    items = manual + auto
+    if daily and auto:
+        items = auto[12-len(manual):] + auto[:12-len(manual)]
+    return dict(items=items[:limit], personalized=pool.get("personalized", False),
+                seeds=pool.get("seeds", []), date=time.strftime("%Y-%m-%d"), favCount=len(favs),
+                mode=cfg["mode"], interval=cfg["interval"], pinned=len(manual),
+                updated=pool.get("updated"), revision=cfg["revision"])
 
 
 # --------------------------------------------------------------------------- #
@@ -1926,6 +2035,7 @@ MIME = {
     ".ico": "image/x-icon",
     ".json": "application/json; charset=utf-8",
     ".png": "image/png",
+    ".jpg": "image/jpeg",
 }
 
 
@@ -2162,23 +2272,7 @@ def _dedupe(songs):
 
 
 def daily_songs(limit=30):
-    """按日期稳定生成：收藏歌手热门 + 热歌/飙升榜，一天内不变"""
-    day = time.strftime("%Y-%m-%d")
-    limit = max(12, min(int(limit or 30), 60))
-    favs = Store.all()
-    artists = _artist_list(favs, 3)
-    key = "daily|%s|%s|%d" % (day, _fav_sig(favs), limit)
-
-    def build():
-        jobs = [(lambda a=a: search_all(a, 12).get("items") or []) for a in artists]
-        jobs.append(lambda: [dict(x) for x in Chart.fetch("hot", 60).get("items") or []])
-        jobs.append(lambda: [dict(x) for x in Chart.fetch("rising", 40).get("items") or []])
-        pool = _dedupe(_parallel(jobs, 4.5))
-        random.Random(day + "|" + ",".join(artists[:3])).shuffle(pool)
-        return {"date": day, "personalized": bool(artists),
-                "seeds": artists[:3], "items": pool[:limit]}
-
-    return _cached(key, 1800, build, stale=3600)
+    return recommend(max(12, min(int(limit or 30), 60)), daily=True)
 
 
 def radio_songs(scene="study", limit=20):
@@ -2314,7 +2408,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 return self._static("index.html")
-            if path in ("/app.js", "/style.css", "/favicon.svg"):
+            if path in ("/app.js", "/style.css", "/immersive.css", "/waves.jpg", "/favicon.svg"):
                 return self._static(path.lstrip("/"))
             if path == "/favicon.ico":
                 return self._send(204, b"", "image/x-icon")
@@ -2372,6 +2466,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/library":
                 return self._json({"ok": True, "data": Library.payload()})
 
+            if path == "/api/recommend/settings":
+                return self._json({"ok": True, "data": Recommendations.settings()})
             if path == "/api/recommend":
                 limit = self._int(q, "limit", 8, 4, 12)
                 return self._json({"ok": True, "data": recommend(limit)})
@@ -2480,6 +2576,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "msg": "请求体不是合法 JSON"}, 400)
 
         try:
+            if path == "/api/recommend/settings":
+                try:
+                    cfg = Recommendations.save(data)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    return self._json({"ok": False, "msg": str(exc)}, 400)
+                return self._json({"ok": True, "data": cfg})
             if path == "/api/favorite":
                 action = (data.get("action") or "add").lower()
                 song = data.get("song") or {}

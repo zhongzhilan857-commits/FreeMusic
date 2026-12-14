@@ -6,12 +6,13 @@
 <title>免费音乐台 · FreeMusic</title>
 <link rel="icon" href="/favicon.svg" />
 <link rel="stylesheet" href="/style.css?v=26" />
+<link rel="stylesheet" href="/immersive.css?v=5" />
 </head>
 <body>
 <div class="app">
   <aside class="rail">
     <a class="logo" href="#" title="免费音乐台">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18.5a2.5 2.5 0 1 1-2.5-2.5H9V5.2a1 1 0 0 1 .8-1l8.4-1.7a1 1 0 0 1 1.2 1v3.1a1 1 0 0 1-.8 1L12 9.3v9.2Z"/></svg>
+      <img src="/favicon.svg" alt="">FreeMusic
     </a>
     <nav class="rail-nav">
       <button data-view="discover" class="rail-btn" title="发现">
@@ -22,6 +23,7 @@
         <svg viewBox="0 0 24 24"><path d="M4 19V9m5 10V5m5 14v-7m5 7V8"/></svg>
         <span>榜单</span>
       </button>
+      <span class="nav-caption">我的音乐</span>
       <button data-view="fav" class="rail-btn" title="我的收藏">
         <svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.7-7.5-9.4A4.1 4.1 0 0 1 12 7.6a4.1 4.1 0 0 1 7.5 3C19.5 15.3 12 20 12 20Z"/></svg>
         <span>收藏</span>
@@ -30,16 +32,16 @@
         <svg viewBox="0 0 24 24"><path d="M4 6h9M4 11h9M4 16h6"/><path d="M16 13.5v6l4-3-4-3Z"/></svg>
         <span>音乐库</span>
       </button>
+      <button data-view="manage" class="rail-btn" title="推荐管理">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>
+        <span>推荐管理</span>
+      </button>
     </nav>
-    <div class="rail-foot"><i class="live-dot"></i></div>
+    <div id="featuredLists" hidden></div>
   </aside>
 
   <div class="main">
     <header class="topbar">
-      <div class="brand">
-        <b>免费音乐台</b>
-        <span>FreeMusic</span>
-      </div>
       <div class="searchwrap">
         <svg class="sicon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
         <input id="kw" type="search" placeholder="搜索歌曲、歌手、专辑" autocomplete="off" spellcheck="false" />
@@ -47,20 +49,30 @@
         <div class="sug" id="sug" hidden></div>
       </div>
       <div class="top-actions">
-        <button id="btnDaily" class="ghost-btn" title="换一批推荐">
-          <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 8M20 12a8 8 0 0 1-13.7 5.6L4 16"/><path d="M20 4v4h-4M4 20v-4h4"/></svg>
-          换一批
+        <button class="link-btn" data-goto="history" title="最近播放">
+          <svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h6m3-4v6l3 2"/></svg>
+          最近播放
         </button>
       </div>
     </header>
 
     <main id="view" class="view" aria-live="polite"></main>
   </div>
+  <aside class="listening" aria-label="正在收听">
+    <div class="panel-heading"><h2 id="nowLabel">推荐试听</h2>
+      <button class="icon-btn" id="panelLyric" title="查看歌词"><svg viewBox="0 0 24 24"><path d="M3 4h18v14H10l-5 3v-3H3ZM8 9h8m-8 4h5"/></svg></button>
+    </div>
+    <div id="nowPreview"></div>
+    <div class="panel-heading"><h2 id="upLabel">更多推荐</h2>
+      <button class="icon-btn" id="panelQueue" title="播放队列"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+    </div>
+    <div id="upNext"></div>
+  </aside>
 </div>
 
 <footer class="player" id="player">
   <div class="np">
-    <div class="np-cover" id="npCover"><span>♪</span></div>
+    <button class="np-cover" id="npCover" title="打开歌词"><span>♪</span></button>
     <div class="np-meta">
       <div class="np-title" id="npTitle">还没开始播放</div>
       <div class="np-sub" id="npSub">从榜单挑一首，或直接搜索</div>
@@ -88,6 +100,7 @@
       <button class="icon-btn" id="btnNext" title="下一首 (N)">
         <svg viewBox="0 0 24 24"><path d="M17 5v14M5 5l10 7L5 19V5Z"/></svg>
       </button>
+      <button class="icon-btn" id="moreControls" title="更多播放设置" aria-expanded="false" aria-controls="playerTools">•••</button>
     </div>
     <div class="progress">
       <span id="tCur">0:00</span>
@@ -96,7 +109,7 @@
     </div>
   </div>
 
-  <div class="side">
+  <div class="side" id="playerTools">
     <button class="icon-btn q-btn" id="btnQueue" title="播放队列 (Q)">
       <svg viewBox="0 0 24 24"><path d="M4 7h11M4 12h11M4 17h7"/><path d="M17 9v8.4a2.1 2.1 0 1 1-1.6-2"/></svg>
       <i class="q-badge" id="qBadge" hidden></i>
@@ -143,6 +156,7 @@
       <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
     </button>
   </div>
+  <div id="lyricArt"></div>
   <div class="lyric-scroll" id="lyricScroll">
     <div class="lyric-lines" id="lyricLines"><div class="lyric-empty">开始播放后显示歌词</div></div>
   </div>
@@ -151,6 +165,6 @@
 
 <div class="toast" id="toast" role="status"></div>
 <audio id="audio" preload="none"></audio>
-<script src="/app.js?v=27"></script>
+<script src="/app.js?v=33"></script>
 </body>
 </html>

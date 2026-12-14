@@ -170,6 +170,45 @@ try:
     check("radio items have mid", all(x.get("mid") for x in rd["items"]))
     rd2 = m.radio_songs("study", 20)
     check("radio deterministic in same day", [x["mid"] for x in rd["items"]] == [x["mid"] for x in rd2["items"]])
+
+    print("== 7. 推荐管理（隔离数据目录）")
+    settings = m.Recommendations.settings()
+    pinned = {"mid": "pin", "name": "首页主推", "artist": "精选歌手"}
+    second = {"mid": "second", "name": "第二首", "artist": "搭档 / 精选歌手"}
+    mixed = m.Recommendations.save(dict(settings, songs=[pinned, second, pinned]))
+    songs = m.recommend(12)["items"]
+    check("mixed pins then fills", len(songs) == 12 and [s["mid"] for s in songs[:2]] == ["pin", "second"])
+    check("duplicate pin removed", len(mixed["songs"]) == 2)
+    manual = m.Recommendations.save(dict(mixed, mode="manual"))
+    check("manual only", len(m.recommend(12)["items"]) == 2)
+    blocked = m.Recommendations.save(dict(manual, blockedArtists=["精选歌手"]))
+    check("artist block covers collaborations", not m.recommend(12)["items"])
+    restored = m.Recommendations.save(dict(blocked, blockedArtists=[], blockedSongs=[dict(pinned, mid="other")]))
+    check("track block matches across sources", [s["mid"] for s in m.recommend(12)["items"]] == ["second"])
+    auto = m.Recommendations.save(dict(restored, mode="auto", interval="manual", weights=[0, 0, 100]))
+    fixed = m.recommend(12)
+    check("auto ignores pins and disabled sources", fixed["pinned"] == 0 and all(s["mid"].startswith("c") for s in fixed["items"]))
+    m.Chart.fetch = lambda *args: {"items": []}
+    check("manual update persists pool", m.recommend(12)["items"] == fixed["items"])
+    m.Chart.fetch = fake_chart
+    for label, payload in [("stale revision", restored), ("zero weights", dict(auto, weights=[0, 0, 0])),
+                           ("too many pins", dict(auto, songs=[pinned] * 13))]:
+        try:
+            m.Recommendations.save(payload)
+            check(label, False)
+        except ValueError:
+            check(label, m.Recommendations.settings() == auto)
+    m.Library.history_add(dict(pinned, artist="周杰伦"))
+    updated = m.Recommendations.save(dict(auto, weights=[0, 100, 0], renew=True))
+    recent = m.recommend(12)["items"]
+    check("history weight and refresh", updated["refresh"] == 1 and bool(recent) and
+          all(s["reason"] == "最近听过 周杰伦" for s in recent))
+    pid = m.Library.create("推荐测试")
+    m.Recommendations.save(dict(updated, playlists=[dict(id=pid, name="推荐测试", local=True)]))
+    m.Library.rename(pid, "改名")
+    check("featured playlist rename", m.Recommendations.settings()["playlists"][0]["name"] == "改名")
+    m.Library.delete(pid)
+    check("deleted playlist removed", not m.Recommendations.settings()["playlists"])
 finally:
     m.search_all, m.Chart.fetch = osearch, ochart
 
