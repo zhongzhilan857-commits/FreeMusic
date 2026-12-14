@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>免费音乐台 · FreeMusic</title>
+<link rel="icon" href="/favicon.svg" />
+<link rel="stylesheet" href="/style.css?v=26" />
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <a class="logo" href="#" title="免费音乐台">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18.5a2.5 2.5 0 1 1-2.5-2.5H9V5.2a1 1 0 0 1 .8-1l8.4-1.7a1 1 0 0 1 1.2 1v3.1a1 1 0 0 1-.8 1L12 9.3v9.2Z"/></svg>
+    </a>
+    <nav class="rail-nav">
+      <button data-view="discover" class="rail-btn" title="发现">
+        <svg viewBox="0 0 24 24"><path d="M12 3.2 14 9l5.8 2-5.8 2-2 5.8L10 13l-5.8-2L10 9l2-5.8Z"/></svg>
+        <span>发现</span>
+      </button>
+      <button data-view="chart" class="rail-btn" title="热歌榜">
+        <svg viewBox="0 0 24 24"><path d="M4 19V9m5 10V5m5 14v-7m5 7V8"/></svg>
+        <span>榜单</span>
+      </button>
+      <button data-view="fav" class="rail-btn" title="我的收藏">
+        <svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.7-7.5-9.4A4.1 4.1 0 0 1 12 7.6a4.1 4.1 0 0 1 7.5 3C19.5 15.3 12 20 12 20Z"/></svg>
+        <span>收藏</span>
+      </button>
+      <button data-view="library" class="rail-btn" title="音乐库：歌单与最近播放">
+        <svg viewBox="0 0 24 24"><path d="M4 6h9M4 11h9M4 16h6"/><path d="M16 13.5v6l4-3-4-3Z"/></svg>
+        <span>音乐库</span>
+      </button>
+    </nav>
+    <div class="rail-foot"><i class="live-dot"></i></div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="brand">
+        <b>免费音乐台</b>
+        <span>FreeMusic</span>
+      </div>
+      <div class="searchwrap">
+        <svg class="sicon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+        <input id="kw" type="search" placeholder="搜索歌曲、歌手、专辑" autocomplete="off" spellcheck="false" />
+        <kbd>/</kbd>
+        <div class="sug" id="sug" hidden></div>
+      </div>
+      <div class="top-actions">
+        <button id="btnDaily" class="ghost-btn" title="换一批推荐">
+          <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 8M20 12a8 8 0 0 1-13.7 5.6L4 16"/><path d="M20 4v4h-4M4 20v-4h4"/></svg>
+          换一批
+        </button>
+      </div>
+    </header>
+
+    <main id="view" class="view" aria-live="polite"></main>
+  </div>
+</div>
+
+<footer class="player" id="player">
+  <div class="np">
+    <div class="np-cover" id="npCover"><span>♪</span></div>
+    <div class="np-meta">
+      <div class="np-title" id="npTitle">还没开始播放</div>
+      <div class="np-sub" id="npSub">从榜单挑一首，或直接搜索</div>
+    </div>
+    <button class="icon-btn heart" id="npFav" title="收藏">
+      <svg viewBox="0 0 24 24"><path d="M12 20s-7.5-4.7-7.5-9.4A4.1 4.1 0 0 1 12 7.6a4.1 4.1 0 0 1 7.5 3C19.5 15.3 12 20 12 20Z"/></svg>
+    </button>
+  </div>
+
+  <div class="ctrl">
+    <div class="ctrl-btns">
+      <button class="icon-btn mode-btn" id="btnMode" title="播放模式：列表循环 (S)">
+        <svg class="m-loop" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.7M20 4v4.7h-4.7M20 12a8 8 0 0 1-13.7 5.6L4 15.3M4 20v-4.7h4.7"/></svg>
+        <svg class="m-one" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.7M20 4v4.7h-4.7M20 12a8 8 0 0 1-13.7 5.6L4 15.3M4 20v-4.7h4.7M12 9.6l1.7-1v6.8"/></svg>
+        <svg class="m-shuffle" viewBox="0 0 24 24"><path d="M3 6h3.2l2.2 3.2M3 18h3.2l9.6-12H20M15.4 9.2 20 18h-4.2M16.6 3.6 20 6l-3.4 2.4M16.6 15.6 20 18l-3.4 2.4"/></svg>
+        <svg class="m-seq" viewBox="0 0 24 24"><path d="M4 7h11M4 12h11M4 17h7M17.5 12.5 20 15l-2.5 2.5"/></svg>
+      </button>
+      <button class="icon-btn" id="btnPrev" title="上一首 (P)">
+        <svg viewBox="0 0 24 24"><path d="M7 5v14M19 5 9 12l10 7V5Z"/></svg>
+      </button>
+      <button class="play-btn" id="btnPlay" title="播放 / 暂停 (空格)">
+        <svg class="i-play" viewBox="0 0 24 24"><path d="M8 5.5 19 12 8 18.5v-13Z"/></svg>
+        <svg class="i-pause" viewBox="0 0 24 24"><path d="M8 5h3v14H8zM13 5h3v14h-3z"/></svg>
+      </button>
+      <button class="icon-btn" id="btnNext" title="下一首 (N)">
+        <svg viewBox="0 0 24 24"><path d="M17 5v14M5 5l10 7L5 19V5Z"/></svg>
+      </button>
+    </div>
+    <div class="progress">
+      <span id="tCur">0:00</span>
+      <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="播放进度" />
+      <span id="tDur">0:00</span>
+    </div>
+  </div>
+
+  <div class="side">
+    <button class="icon-btn q-btn" id="btnQueue" title="播放队列 (Q)">
+      <svg viewBox="0 0 24 24"><path d="M4 7h11M4 12h11M4 17h7"/><path d="M17 9v8.4a2.1 2.1 0 1 1-1.6-2"/></svg>
+      <i class="q-badge" id="qBadge" hidden></i>
+    </button>
+    <button id="btnQuality" title="音质偏好">自动</button>
+    <button class="icon-btn" id="btnSleep" title="睡眠定时">
+      <svg viewBox="0 0 24 24"><path d="M20 14.5A8.2 8.2 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></svg>
+    </button>
+    <button class="icon-btn lyric-btn" id="btnLyric" title="歌词 (L)">
+      <svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h9M5 17h11"/></svg>
+    </button>
+    <span class="src-badge" id="srcBadge" hidden></span>
+    <div class="vol">
+      <button class="icon-btn" id="btnMute" title="静音">
+        <svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 8.5a5 5 0 0 1 0 7"/></svg>
+      </button>
+      <input id="vol" type="range" min="0" max="100" value="80" aria-label="音量" />
+    </div>
+  </div>
+</footer>
+
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" hidden aria-label="播放队列">
+  <div class="drawer-hd">
+    <b>播放队列</b><span class="muted" id="drCount">0 首</span>
+    <div class="spacer"></div>
+    <button class="link-btn" id="drClear">清空</button>
+    <button class="icon-btn" id="drClose" title="收起">
+      <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div class="drawer-body" id="drBody"></div>
+</aside>
+<div class="ctx" id="ctx" hidden></div>
+
+<section class="lyric" id="lyric" hidden aria-label="歌词">
+  <div class="lyric-bg" id="lyricBg"></div>
+  <div class="lyric-top">
+    <div class="lyric-song">
+      <b id="lyricTitle">—</b>
+      <span id="lyricArtist"></span>
+    </div>
+    <button class="icon-btn lyric-close" id="lyricClose" title="收起歌词 (Esc)">
+      <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <div class="lyric-scroll" id="lyricScroll">
+    <div class="lyric-lines" id="lyricLines"><div class="lyric-empty">开始播放后显示歌词</div></div>
+  </div>
+  <div class="lyric-foot"><span id="lyricTip">点击任意一行可跳转</span></div>
+</section>
+
+<div class="toast" id="toast" role="status"></div>
+<audio id="audio" preload="none"></audio>
+<script src="/app.js?v=27"></script>
+</body>
+</html>
